@@ -1,0 +1,17 @@
+torch
+torchvision
+segmentation-models-pytorch
+rasterio
+numpy
+pandas
+scikit-learn
+scikit-image
+matplotlib
+tqdm
+pyyaml
+gymnasium
+stable-baselines3
+sb3-contrib
+tensorboard
+geopandas
+pytest

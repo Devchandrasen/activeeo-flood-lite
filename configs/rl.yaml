@@ -1,0 +1,31 @@
+seed: 42
+seeds: [0, 1, 2]
+eval_seeds: [0, 1, 2, 3, 4]
+episode:
+  k_tiles: 12
+  budget: 20
+  storage_budget: 12
+  max_steps: 80
+costs:
+  skip: 0
+  sar: 2
+  optical: 1
+  fusion: 3
+  downlink: 1
+reward:
+  alpha_grid: [5.0, 10.0, 20.0]
+  beta: 1.0
+  gamma_grid: [0.1, 0.2, 0.5]
+  invalid_penalty: 2.0
+  cloud_penalty: 1.0
+  cloud_threshold: 0.20
+budget_grid: [12, 16, 20]
+ppo:
+  total_timesteps: 100000
+  learning_rates: [0.0003, 0.0001]
+  gammas: [0.95, 0.99]
+  n_steps: [256, 512]
+  batch_size: 64
+  eval_episodes: 30
+evaluation:
+  episodes: 100

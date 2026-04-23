@@ -1,0 +1,12 @@
+event,train,val,test,unseen_event
+Bolivia,0,0,0,15
+Ghana,15,5,5,0
+India,19,7,6,0
+Mekong,8,3,3,0
+Nigeria,5,1,2,0
+Pakistan,8,2,3,0
+Paraguay,19,6,6,0
+Somalia,8,2,2,0
+Spain,8,3,3,0
+Sri,11,4,4,0
+USA,19,7,6,0

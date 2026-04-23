@@ -1,0 +1,19 @@
+seed: 42
+sample:
+  n_train: 120
+  n_val: 40
+  n_test: 40
+  use_all: false
+  reserve_bolivia_unseen: true
+  unseen_event_max: 40
+paths:
+  raw_root: data/sen1floods11_small
+  processed_root: data/processed
+  split_dir: outputs/splits
+  metadata_dir: data/sen1floods11_metadata
+  gcs_prefix: gs://sen1floods11/v1.1/data/flood_events/HandLabeled
+preprocess:
+  size: 256
+  s1_clip_db: [-30.0, 5.0]
+  s2_scale: 10000.0
+  s2_band_names: [Blue, Green, Red, NIR, SWIR1, SWIR2]

@@ -1,0 +1,34 @@
+# Python/runtime
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Local data are intentionally not versioned.
+# The repository contains scripts and split IDs to download/regenerate them.
+data/sen1floods11_small/
+data/processed/
+*.tif
+*.tiff
+*.npz
+
+# High-volume logs and training event files
+outputs/results/tensorboard/
+outputs/results/full_download*.log
+*.log
+
+# LaTeX build products
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.synctex.gz
+
+# Local packaging artifacts
+paper_overleaf/
+*_overleaf.zip
+activeeo_flood_lite_paper_overleaf.zip

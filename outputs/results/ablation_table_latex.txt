@@ -1,0 +1,10 @@
+\begin{tabular}{lrrrrrr}
+\toprule
+ablation & final_mean_iou_mean & final_mean_iou_std & final_mean_f1_mean & final_mean_f1_std & cost_normalized_iou_mean & budget_used_mean \\
+\midrule
+PPO without uncertainty & 0.360 & 0.054 & 0.457 & 0.057 & 0.018 & 19.912 \\
+PPO without cloud feature & 0.360 & 0.054 & 0.457 & 0.057 & 0.018 & 19.908 \\
+PPO without fusion action & 0.360 & 0.053 & 0.457 & 0.056 & 0.018 & 19.910 \\
+Proposed PPO & 0.351 & 0.051 & 0.446 & 0.053 & 0.018 & 19.908 \\
+\bottomrule
+\end{tabular}

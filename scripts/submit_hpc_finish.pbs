@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#PBS -N activeeo_finish
+#PBS -q gpu
+#PBS -j oe
+#PBS -V
+#PBS -l select=1:ncpus=1:ngpus=1:mem=32gb
+#PBS -l walltime=48:00:00
+
+set -euo pipefail
+
+cd "${PBS_O_WORKDIR:-$HOME/activeeo_flood_lite}"
+bash scripts/run_hpc_finish.sh

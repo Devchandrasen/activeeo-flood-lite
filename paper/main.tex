@@ -1,0 +1,610 @@
+\documentclass[journal]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{url}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,shapes.geometric}
+
+\graphicspath{{../outputs/figures/}{../outputs/predictions/}}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\newcommand{\method}{ActiveEO-Flood-Lite}
+\newcommand{\dataset}{Sen1Floods11}
+\newcommand{\eps}{\epsilon}
+\newcommand{\R}{\mathbb{R}}
+
+\hyphenation{multi-modal down-link Sen-tinel Gym-na-si-um}
+
+\begin{document}
+
+\title{\method: Small-Data Multimodal Deep Reinforcement Learning for Budgeted SAR/Optical Flood Observation}
+
+\author{Chandrasen Pandey%
+\thanks{Journal manuscript prepared for the IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing special issue on multimodal deep reinforcement learning for autonomous Earth observation and remote sensing. Affiliation and correspondence details will be completed before submission.}%
+}
+
+\IEEEspecialpapernotice{Special Issue on Multimodal Deep Reinforcement Learning for Autonomous Earth Observation and Remote Sensing}
+
+\markboth{IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing,~Vol.~XX, No.~XX, 2026}%
+{Pandey: ActiveEO-Flood-Lite}
+
+\maketitle
+
+\begin{abstract}
+Autonomous Earth observation requires sensing systems that can decide not only how to interpret remotely sensed imagery, but also what to observe, when to observe it, and which modality to prioritise under resource constraints. Existing flood-mapping approaches largely assume that optical, synthetic aperture radar (SAR), or multimodal imagery is already available, leaving adaptive acquisition underexplored. This paper introduces \method, a lightweight closed-loop benchmark and deep reinforcement learning framework for budgeted SAR/optical flood observation using a small real subset of \dataset. The proposed environment models a constrained active-sensing scenario in which an agent selects among SAR acquisition, optical acquisition, multimodal fusion, skipping, and downlink actions while considering sensing cost, cloud/no-data risk, storage, and mapping utility. SAR-only, optical-only, and SAR-optical fusion U-Net models provide flood probability and uncertainty estimates, which are used as state features for a proximal policy optimisation (PPO) based policy. The reward is driven by improvement in downstream flood-map quality rather than by image acquisition alone. We evaluate the proposed policy against random, fixed-modality, fusion-all, cloud-aware greedy, uncertainty-greedy, oracle, and ablated PPO baselines using flood intersection over union (IoU), F1-score, cost-normalised mapping utility, budget usage, and wasted optical acquisitions. On the held-out test environment, the proposed PPO obtains F1 of $0.446$ and IoU of $0.351$, improving over fixed and greedy non-oracle baselines, while oracle and simpler PPO ablations remain higher. These results show that small-data closed-loop EO policies can exploit real multimodal perception signals, but also that uncertainty and reward design remain sensitive in lightweight simulators. The framework provides a reproducible small-scale testbed for studying autonomous multimodal remote-sensing policies.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Deep reinforcement learning, autonomous Earth observation, multimodal remote sensing, SAR, optical imagery, flood mapping, active sensing, sensor tasking, Sentinel-1, Sentinel-2, Sen1Floods11, PPO, closed-loop remote sensing.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Earth observation (EO) is moving from passive image collection toward autonomous and closed-loop sensing. Future satellite, unmanned aerial vehicle (UAV), and distributed sensing platforms will not only collect imagery according to pre-planned schedules, but will also need to decide which targets to observe, which modality to use, which products to store, and which maps to downlink first. Such decisions are constrained by time, energy, onboard storage, downlink opportunity, cloud risk, and mission priority. In disaster response, these constraints are not secondary details; they directly affect how quickly a useful situation map can be produced.
+
+Multimodal remote sensing is central to this problem. Optical sensors provide rich spectral cues for water, vegetation, urban areas, and exposed soil, but their utility is reduced by cloud cover, illumination effects, shadows, and no-data regions. SAR sensors provide day-and-night and cloud-robust observations, but SAR backscatter can be more difficult to interpret because of speckle, incidence-angle effects, and surface roughness. Flood monitoring is a suitable case study because optical and SAR data are complementary: optical imagery can give clear water boundaries when valid, while SAR can remain informative during cloudy disaster conditions.
+
+Most flood-mapping studies, however, start after the acquisition problem has already been solved. They assume that a SAR image, an optical image, or a fused product is available, and then optimise segmentation or classification accuracy. This is important, but it does not answer an operational question faced by autonomous disaster-response systems: which sensor should be tasked next, and which observation should be downlinked first under a limited budget? A high-quality flood model is useful only if the sensing system also obtains the right observations at the right time.
+
+Deep reinforcement learning (DRL) provides a natural framework for such adaptive decision-making because sensor tasking is sequential, partially observable, delayed in reward, and constrained by resources. PPO and related policy-gradient methods can learn state-dependent decisions without requiring a manually specified rule for every cloud and budget condition. At the same time, there remains a gap between EO scheduling studies and remote-sensing perception studies. Scheduling work often optimises acquisition counts, feasibility, or generic task rewards, while flood perception work optimises map accuracy without closing the loop with sensing decisions.
+
+This paper introduces \method, a lightweight closed-loop environment for studying multimodal DRL in flood observation. The framework uses a small sampled subset of real \dataset{} chips containing Sentinel-1 SAR, Sentinel-2 optical imagery, and hand-labelled flood masks. SAR-only, optical-only, and fused segmentation models are trained first. Their predictions, uncertainty estimates, and cloud/no-data indicators are then used in a Gymnasium-compatible decision environment. The agent chooses among SAR, optical, fusion, skip, and downlink actions. The reward is based on downstream map-quality improvement, uncertainty reduction, and action cost. This work directly addresses the special issue theme of multimodal DRL for autonomous Earth observation by coupling SAR/optical perception with sequential sensor-selection decisions in a closed-loop disaster-monitoring environment.
+
+The main contributions of this work are as follows:
+\begin{enumerate}
+    \item We formulate budgeted multimodal flood observation as a constrained closed-loop decision problem in which an autonomous agent selects SAR, optical, fusion, skip, and downlink actions.
+    \item We introduce \method, a lightweight Gymnasium-compatible benchmark constructed from a small real subset of \dataset, enabling reproducible experimentation without requiring full-dataset training.
+    \item We implement and evaluate PPO policies that combine modality-specific flood predictions, cloud/no-data proxy information, resource state, and segmentation uncertainty, with ablations that test the contribution of uncertainty, cloud, and fusion-action components.
+    \item We provide a comparative evaluation protocol against random, fixed-modality, fusion-all, cloud-aware greedy, uncertainty-greedy, oracle, and PPO ablation baselines using mapping quality, cost-normalised utility, budget usage, and wasted optical acquisitions.
+\end{enumerate}
+
+The remainder of this paper is organised as follows. Section II reviews related work on flood mapping, DRL-based EO scheduling, uncertainty, and benchmark environments. Section III formalises the decision problem. Section IV describes the \method{} framework. Section V gives the experimental protocol. Section VI reports the experimental results. Sections VII and VIII present discussion and conclusions.
+
+\section{Related Work}
+\subsection{Flood Mapping With SAR, Optical, and Multimodal Remote Sensing}
+Satellite flood mapping is an important component of disaster-risk monitoring because direct satellite observations have shown that flood exposure is changing at large scale \cite{tellman2021satellite}. SAR is widely used because flood events often coincide with cloud cover and poor illumination, and Sentinel-1 provides free and frequent C-band SAR observations \cite{torres2012sentinel1}. Optical imagery from Sentinel-2 provides useful spectral water cues and higher interpretability when cloud-free \cite{drusch2012sentinel2}. Classical SAR flood-mapping pipelines include event-specific radar interpretation, fuzzy logic, thresholding, change detection, and automated processing chains \cite{schumann2010direct,pulvirenti2011fuzzy,martinis2009flood,twele2016sentinel1,li2018automatic,bioresita2018method}. These methods have demonstrated the value of SAR flood products, but they typically assume that the relevant acquisition has already been made.
+
+Deep learning has improved remote-sensing perception through convolutional segmentation networks and data-driven feature learning \cite{zhu2017deep,ma2019deep,reichstein2019deep}. U-Net and its variants are now standard baselines for pixel-level segmentation \cite{ronneberger2015unet}. Flood-specific studies have used Sentinel-1 datasets and deep architectures for automatic flood detection \cite{ghosh2022automatic}, while \dataset{} provides a georeferenced benchmark for flood algorithms based on Sentinel-1 and hand-labelled flood masks \cite{bonafilia2020sen1floods11}. Later work has examined SAR/optical fusion and post-event flood-water extraction on the same benchmark family \cite{bai2021enhancement}. More broadly, multimodal remote sensing studies show that optical, SAR, LiDAR, hyperspectral, and geospatial features can provide complementary information \cite{audebert2018beyond,hong2021more,li2022multimodalreview}. These works motivate multimodal perception, but most remain passive: the learning system receives imagery rather than deciding which imagery should be acquired. \method{} therefore uses segmentation models as perception modules inside a closed-loop decision problem, not as a claim of best flood-segmentation accuracy.
+
+\subsection{Deep Reinforcement Learning for Earth Observation and Sensor Tasking}
+EO scheduling has a long operations-research history. Classical formulations address agile-satellite observation selection, daily photograph scheduling, constellation planning, memory, downlink, manoeuvre, and priority constraints \cite{lemaitre2002selecting,vasquez2001logic,bianchessi2008planning}. Recent surveys show that agile EO satellite scheduling remains computationally challenging and that operational formulations have expanded to multi-satellite, integrated imaging/downlink, and autonomous planning settings \cite{wang2021agile,ferrari2025satellite}. EO-1 demonstrated that onboard autonomy can increase science return by analysing observations and adapting subsequent activities \cite{chien2005autonomy}, providing an important predecessor for closed-loop remote sensing.
+
+DRL has been applied to spacecraft planning, EO satellite scheduling, UAV navigation, and resource-aware sensor tasking. Representative studies use DRL for observation scheduling under cloud uncertainty, continuous task scheduling, agile satellite scheduling, and space-based sensor tasking \cite{hadjsalah2019schedule,huang2021revising,herrmann2023frontiers,herrmann2023taes,siew2022sensor}. PPO is commonly used because it is relatively stable in policy-gradient training and can handle high-dimensional neural policies \cite{sutton2018reinforcement,mnih2015human,schulman2017ppo}. However, many scheduling formulations optimise task completion, collection reward, or feasibility rather than downstream remote-sensing map quality. Disaster response needs both sides: a scheduler that understands resource constraints and a perception model that estimates whether a new observation will improve the final map. \method{} narrows this gap by making the reward map-quality-driven and by exposing SAR/optical uncertainty and cloud/no-data information to the policy state.
+
+\subsection{Active Sensing, Uncertainty, and Value of Information}
+Active sensing and active learning use uncertainty and expected value of information to decide which data should be acquired next \cite{mackay1992information,settles2009active}. Remote-sensing active learning has used uncertainty-guided sample selection to reduce labelling effort for image classification \cite{tuia2009active}. In deep learning, MC dropout is a practical way to approximate predictive uncertainty without training a fully Bayesian model \cite{gal2016dropout}, and Bayesian uncertainty has been studied for dense computer-vision prediction \cite{kendall2017uncertainties}. Batch active-learning methods further show that acquisition decisions should consider diversity and redundancy rather than uncertainty alone \cite{kirsch2019batchbald}.
+
+For flood mapping, uncertainty is useful because ambiguous water boundaries, invalid pixels, and modality-specific failures can be common. A policy that observes uncertainty may choose to spend budget on the tile where a new modality is likely to improve the current map. The proposed environment uses entropy and MC-dropout variance as practical state features. This is not meant to be a complete value-of-information model for real spacecraft; rather, it is a controlled approximation that allows the effect of uncertainty-aware state representation to be tested through PPO ablations.
+
+\subsection{Lightweight Benchmarks for Autonomous Remote Sensing}
+High-fidelity orbital simulators are necessary for operational mission planning, but they can make algorithmic studies difficult to reproduce. Standardised RL interfaces and implementations have helped other domains compare policies under controlled settings \cite{brockman2016openai,towers2024gymnasium,raffin2021stable}. In remote sensing, reproducible studies also depend on accessible software for segmentation and data handling \cite{yakubovskiy2020smp}. Lightweight benchmarks are useful when the research question is whether a decision policy can exploit multimodal perception, cloud/no-data risk, and resource state. \method{} therefore uses a small real subset of \dataset{} for perception and a simplified cache-based environment for closed-loop decision learning. This design is positioned as a bridge between real remote-sensing data and autonomous observation policies, not as a replacement for full orbital or onboard simulation.
+
+\begin{table*}[t]
+\centering
+\caption{Positioning of representative related work with respect to \method.}
+\label{tab:related}
+\scriptsize
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}P{0.20\textwidth}P{0.27\textwidth}P{0.22\textwidth}P{0.20\textwidth}@{}}
+\toprule
+Research line & Representative studies & Main focus & Gap addressed by \method{} \\
+\midrule
+SAR and optical flood mapping & \cite{schumann2010direct,pulvirenti2011fuzzy,martinis2009flood,twele2016sentinel1,li2018automatic,bioresita2018method,tellman2021satellite} & Flood extent extraction from already available imagery & Adds budgeted modality choice and downlink decisions. \\
+Deep and multimodal remote-sensing perception & \cite{ronneberger2015unet,zhu2017deep,ma2019deep,audebert2018beyond,hong2021more,li2022multimodalreview,bai2021enhancement,ghosh2022automatic} & Segmentation, classification, and multimodal feature fusion & Uses perception outputs as state signals inside a closed-loop tasking environment. \\
+Flood benchmark datasets & \cite{bonafilia2020sen1floods11,bai2021enhancement} & Real labelled flood chips and SAR/optical modelling & Samples a small reproducible subset for policy-learning experiments. \\
+EO scheduling and spacecraft autonomy & \cite{lemaitre2002selecting,vasquez2001logic,bianchessi2008planning,chien2005autonomy,wang2021agile,ferrari2025satellite} & Imaging schedules, resource feasibility, and autonomous planning & Connects scheduling decisions to downstream flood-map quality. \\
+DRL for satellite or sensor tasking & \cite{hadjsalah2019schedule,huang2021revising,herrmann2023frontiers,herrmann2023taes,siew2022sensor,schulman2017ppo} & Learning policies for observation or sensor allocation & Introduces SAR/optical/fusion action choices driven by flood utility. \\
+Uncertainty and active acquisition & \cite{mackay1992information,settles2009active,tuia2009active,gal2016dropout,kendall2017uncertainties,kirsch2019batchbald} & Informative sample or observation selection & Tests uncertainty as a policy feature and reward term in an EO simulator. \\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+\section{Problem Formulation}
+\subsection{Budgeted Multimodal Observation Problem}
+Let $\mathcal{T}=\{1,\ldots,N\}$ denote a set of candidate flood-mapping tiles. For each episode, the environment samples $K$ target tiles from a split cache. The available observation modalities are
+\begin{equation}
+\mathcal{M}=\{\mathrm{SAR},\mathrm{Optical},\mathrm{Fusion}\}.
+\end{equation}
+Each tile $i$ has a cloud/no-data indicator $c_i$, observation status $o_i$, predicted flood probability map $p_i$, uncertainty $u_i$, current best map quality $q_i$, and downlink flag $d_i$. The agent has a sensing budget $B$, storage capacity $S$, and a maximum number of decision steps. The global resource vector is
+\begin{equation}
+\mathbf{r}_t = [B_t, S_t, D_t],
+\end{equation}
+where $B_t$ is remaining sensing budget, $S_t$ is remaining storage, and $D_t$ denotes remaining downlink capacity or downlink allowance. In the current implementation, storage and downlink are simplified scalar capacities.
+
+The decision process is a constrained partially observable Markov decision process (POMDP). The true labels and true per-modality IoU/F1 are available to the simulator for reward construction and final evaluation, but they are not exposed to the policy state.
+
+\subsection{State Space}
+For each tile, the feature vector contains
+\begin{equation}
+\mathbf{x}_{i,t} =
+[z^{\mathrm{sar}}_{i,t},z^{\mathrm{opt}}_{i,t},d_{i,t},c_i,\rho_{i,t},\hat{q}_{i,t},u_{i,t}],
+\end{equation}
+where $z^{\mathrm{sar}}_{i,t}$ and $z^{\mathrm{opt}}_{i,t}$ indicate whether SAR and optical information has been observed, $d_{i,t}$ is the downlink flag, $c_i$ is cloud-invalid fraction, $\rho_{i,t}$ is predicted flood fraction, $\hat{q}_{i,t}$ is current best predicted quality, and $u_{i,t}$ is current uncertainty. The global state includes normalised remaining budget, storage, and steps. The complete state is
+\begin{equation}
+s_t = \{\mathbf{x}_{i,t}\}_{i=1}^{K} \cup \mathbf{r}_t.
+\end{equation}
+In the offline simulator, $c_i$ is computed as the invalid/no-data fraction of the label mask and is used as a proxy for cloud/no-data risk. It does not expose the flood class label, true IoU, or true F1 to the policy. In an operational deployment this feature would need to be replaced by a cloud-screening model, weather forecast, or onboard image-quality estimate available before or immediately after acquisition.
+
+\subsection{Action Space}
+At each step, the agent chooses a tile index $i$ and an action type $m$. The action type set is
+\begin{equation}
+\mathcal{A}_0=\{\mathrm{skip},\mathrm{SAR},\mathrm{optical},\mathrm{fusion},\mathrm{downlink}\}.
+\end{equation}
+For PPO compatibility, the pair $(i,m)$ is flattened into one discrete action:
+\begin{equation}
+a_t = i \times |\mathcal{A}_0| + m.
+\end{equation}
+Invalid actions, including duplicate acquisitions and actions exceeding remaining budget, are masked during PPO training and evaluation.
+
+\subsection{Reward Function}
+The reward is map-quality-driven rather than acquisition-count-driven:
+\begin{equation}
+r_t =
+\alpha \Delta Q_t
++ \beta \Delta U_t
+- \gamma_c C(a_t)
+- \lambda I_{\mathrm{invalid}}
+- \eta I_{\mathrm{cloud}} ,
+\label{eq:reward}
+\end{equation}
+where $\Delta Q_t$ is improvement in current best flood-map utility after an action, $\Delta U_t$ is uncertainty reduction, $C(a_t)$ is sensing or downlink cost, $I_{\mathrm{invalid}}$ marks invalid actions, and $I_{\mathrm{cloud}}$ marks optical acquisition under high cloud/no-data fraction. The coefficient $\gamma_c$ is a cost penalty and is not the same as the reinforcement-learning discount factor.
+
+During simulator training, cached quality values derived from ground truth can be used for $\Delta Q_t$. The policy state does not directly include true IoU, true F1, or true flood fraction. This distinction separates reward construction in the simulator from deployable state features.
+
+\subsection{Objective}
+The objective is to learn a policy $\pi_\theta$ that maximises expected discounted return while satisfying resource constraints:
+\begin{equation}
+\max_{\theta} \; \mathbb{E}_{\pi_\theta}
+\left[\sum_{t=0}^{T-1} \gamma_{\mathrm{rl}}^t r_t \right],
+\label{eq:objective}
+\end{equation}
+subject to
+\begin{equation}
+\sum_{t=0}^{T-1} C(a_t) \leq B, \qquad S_t \leq S_{\max}.
+\end{equation}
+Here $\gamma_{\mathrm{rl}}$ is the PPO discount factor.
+
+\section{\method{} Framework}
+\subsection{Overview}
+Fig.~\ref{fig:workflow} summarises the pipeline. First, a small real subset of \dataset{} is selected and preprocessed. Second, SAR-only, optical-only, and fusion segmentation models are trained. Third, prediction, uncertainty, and per-chip quality statistics are cached. Fourth, PPO and baseline policies are evaluated inside the closed-loop environment.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=1.05cm and 1.35cm,
+    block/.style={draw, rounded corners, align=center, minimum height=0.9cm, minimum width=2.6cm, fill=gray!8},
+    smallblock/.style={draw, rounded corners, align=center, minimum height=0.8cm, minimum width=2.25cm, fill=blue!5},
+    arrow/.style={-{Latex[length=2mm]}, thick}
+]
+\node[block] (data) {Small real\\\dataset{} sample};
+\node[block, right=of data] (pre) {Preprocessing\\SAR/optical/labels};
+\node[block, right=of pre] (seg) {SAR, optical, fusion\\U-Net models};
+\node[block, right=of seg] (cache) {Prediction, uncertainty\\and quality cache};
+\node[block, below=of cache] (env) {ActiveEO-Flood-Lite\\closed-loop environment};
+\node[smallblock, left=of env] (ppo) {PPO policy\\and ablations};
+\node[smallblock, right=of env] (base) {Fixed, greedy\\and oracle baselines};
+\node[block, below=of env] (eval) {Held-out test\\policy comparison};
+\draw[arrow] (data) -- (pre);
+\draw[arrow] (pre) -- (seg);
+\draw[arrow] (seg) -- (cache);
+\draw[arrow] (cache) -- (env);
+\draw[arrow] (env) -- (ppo);
+\draw[arrow] (env) -- (base);
+\draw[arrow] (ppo) |- (eval);
+\draw[arrow] (base) |- (eval);
+\end{tikzpicture}%
+}
+\caption{Overview of the proposed \method{} framework. A small real subset of \dataset{} is used to train modality-specific flood segmentation models. Their predictions and uncertainty estimates are cached and used in a closed-loop environment where an agent learns budgeted SAR/optical/fusion observation decisions.}
+\label{fig:workflow}
+\end{figure*}
+
+\subsection{Small-Data Real-Sample Construction}
+\method{} intentionally uses a small sample from the hand-labelled \dataset{} subset. The default split contains 120 training chips, 40 validation chips, and 40 held-out test chips, with an optional unseen-event Bolivia subset when available. Event-stratified splitting is used when event metadata are available. The full dataset is not downloaded unless explicitly configured; only the selected chip IDs are fetched from the \texttt{LabelHand}, \texttt{S1Hand}, and \texttt{S2Hand} folders.
+
+The purpose of this small-data setup is not to maximise flood segmentation accuracy using all available data. Instead, it tests whether closed-loop modality selection can be studied under limited labelled data and moderate compute. This makes the benchmark accessible and helps isolate the policy-learning question from large-scale data engineering.
+
+\subsection{Segmentation and Uncertainty Modules}
+Three U-Net models are trained:
+\begin{enumerate}
+    \item SAR-U-Net with Sentinel-1 VV/VH input,
+    \item Optical-U-Net with selected Sentinel-2 bands,
+    \item Fusion-U-Net with concatenated SAR and optical channels.
+\end{enumerate}
+The segmentation loss is
+\begin{equation}
+\mathcal{L}_{\mathrm{seg}} =
+\mathcal{L}_{\mathrm{BCE}} + \mathcal{L}_{\mathrm{Dice}},
+\label{eq:seg_loss}
+\end{equation}
+with invalid/no-data pixels excluded from the loss and metric computation.
+
+For a flood probability $p$, predictive entropy is
+\begin{equation}
+H(p) = -p\log(p+\eps) - (1-p)\log(1-p+\eps).
+\label{eq:entropy}
+\end{equation}
+Tile uncertainty is computed over the valid pixel set $\Omega_i$:
+\begin{equation}
+u_i = \frac{1}{|\Omega_i|}\sum_{x\in\Omega_i} H(p_i(x)).
+\label{eq:tile_uncertainty}
+\end{equation}
+MC dropout can also be used to estimate predictive variance over repeated stochastic forward passes. These uncertainty estimates are not treated as final scientific products; they provide practical state features for the decision policy.
+
+\subsection{Closed-Loop Environment}
+Each episode samples $K$ target chips. The agent starts with no acquired modality for each tile and a fixed budget. Action costs are shown in Table~\ref{tab:costs}. Acquiring a modality updates the observed flags, uncertainty, predicted flood fraction, and current best map quality for the selected tile. The downlink action records the selected tile output. The episode ends when budget is exhausted, all selected tiles are downlinked, or a maximum number of steps is reached.
+
+\begin{table}[t]
+\centering
+\caption{Action costs in \method.}
+\label{tab:costs}
+\begin{tabular}{lc}
+\toprule
+Action & Cost \\
+\midrule
+Skip & 0 \\
+Acquire SAR & 2 \\
+Acquire optical & 1 \\
+Acquire fusion & 3 \\
+Downlink current best map & 1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The cost design is simplified but expresses the desired trade-off: optical acquisition is cheaper but vulnerable to cloud/no-data; SAR is more robust but costlier; fusion is potentially more informative but has the highest cost.
+
+\subsection{PPO-Based Sensor-Selection Policy}
+The PPO policy uses a multilayer perceptron over the flattened tile and resource state. The output is the flattened discrete action. Validation episodes are used for PPO hyperparameter selection, while the test split is reserved for final reporting. Three ablated PPO variants are evaluated: without uncertainty features, without cloud/no-data feature, and without fusion action. The current implementation uses action masking to prevent invalid actions from dominating early training.
+
+\subsection{Baseline Policies}
+The following baselines are used:
+\begin{enumerate}
+    \item random policy,
+    \item SAR-only policy,
+    \item optical-only policy,
+    \item fusion-all policy,
+    \item cloud-aware greedy policy,
+    \item uncertainty-greedy policy,
+    \item PPO without uncertainty,
+    \item oracle cost-quality policy.
+\end{enumerate}
+The oracle is a non-deployable diagnostic because it can see cached true quality. It is included only as an upper bound and is not treated as a fair operational baseline.
+
+\begin{algorithm}[t]
+\caption{\method{} training protocol}
+\label{alg:training}
+\begin{algorithmic}[1]
+\Require Selected chip IDs, fixed seed, train/validation/test split
+\State Download only selected \texttt{LabelHand}, \texttt{S1Hand}, and \texttt{S2Hand} chips
+\State Preprocess SAR, optical, fusion tensor, label, and valid mask
+\For{$m \in \{\mathrm{SAR},\mathrm{Optical},\mathrm{Fusion}\}$}
+    \State Train U-Net model for modality $m$
+    \State Tune threshold on validation data
+    \State Save checkpoint with best validation flood IoU
+\EndFor
+\For{each split and chip}
+    \State Run all segmentation models
+    \State Cache predicted flood fraction, uncertainty, and quality statistics
+\EndFor
+\State Train PPO on training cache and select checkpoint by validation final F1
+\State Evaluate PPO and baselines once on held-out test cache
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[t]
+\caption{Environment transition for one action}
+\label{alg:step}
+\begin{algorithmic}[1]
+\Require State $s_t$, action $a_t$, budget $B_t$
+\State Decode $a_t$ into tile index $i$ and action type $m$
+\If{$a_t$ is invalid or $C(a_t)>B_t$}
+    \State Apply invalid-action penalty
+    \State Return next state, reward, and info
+\EndIf
+\If{$m$ acquires SAR, optical, or fusion}
+    \State Update observation flag for tile $i$
+    \State Update current uncertainty and best quality estimate
+    \State Compute reward from quality gain, uncertainty reduction, and cost
+\ElsIf{$m$ is downlink}
+    \State Mark tile $i$ as downlinked
+    \State Add downlink utility reward
+\Else
+    \State Skip tile without acquisition cost
+\EndIf
+\State Stop if budget exhausted, max steps reached, or all tiles downlinked
+\end{algorithmic}
+\end{algorithm}
+
+\section{Experimental Setup}
+\subsection{Dataset and Preprocessing}
+The experiment uses \dataset{} hand-labelled chips with Sentinel-1 SAR, Sentinel-2 optical imagery, and flood masks. Labels are mapped to flood/water, non-water, and invalid/no-data. The small-data split contains 120 training chips, 40 validation chips, 40 test chips, and 15 optional unseen-event chips. All chips are processed to $256\times256$ arrays. Sentinel-1 VV/VH backscatter is clipped to $[-30,5]$ dB and normalised to $[0,1]$. Sentinel-2 bands are reduced to Blue, Green, Red, NIR, SWIR1, and SWIR2, scaled by 10000 when required, and clipped to $[0,1]$. Invalid pixels are ignored during loss and metric computation.
+
+Table~\ref{tab:eventsplit} reports the event composition of the small split. The test chips are held out from all segmentation threshold selection, PPO hyperparameter selection, and reward-weight tuning. The Bolivia chips are kept as an optional unseen-event subset and are not mixed into the main 120/40/40 train/validation/test protocol.
+
+\begin{table}[t]
+\centering
+\caption{Event composition of the sampled real-data split.}
+\label{tab:eventsplit}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lrrrr}
+\toprule
+Event & Train & Val. & Test & Unseen \\
+\midrule
+Bolivia & 0 & 0 & 0 & 15 \\
+Ghana & 15 & 5 & 5 & 0 \\
+India & 19 & 7 & 6 & 0 \\
+Mekong & 8 & 3 & 3 & 0 \\
+Nigeria & 5 & 1 & 2 & 0 \\
+Pakistan & 8 & 2 & 3 & 0 \\
+Paraguay & 19 & 6 & 6 & 0 \\
+Somalia & 8 & 2 & 2 & 0 \\
+Spain & 8 & 3 & 3 & 0 \\
+Sri-Lanka & 11 & 4 & 4 & 0 \\
+USA & 19 & 7 & 6 & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Segmentation Training Protocol}
+Table~\ref{tab:segconfig} summarises the segmentation settings. The validation split is used for learning-rate/loss selection and threshold tuning. The held-out test split is not used for tuning.
+
+\begin{table}[t]
+\centering
+\caption{Segmentation training configuration.}
+\label{tab:segconfig}
+\begin{tabular}{ll}
+\toprule
+Component & Setting \\
+\midrule
+Architecture & U-Net with ResNet-18 encoder \\
+Input size & $256\times256$ \\
+Input channels & SAR: 2, optical: 6, fusion: 8 \\
+Loss & BCE+Dice; focal+Dice searched \\
+Optimizer & AdamW, weight decay $10^{-4}$ \\
+Learning rates & $10^{-3}$, $3\times10^{-4}$, $10^{-4}$ \\
+Batch size & 8 in HPC run \\
+Epochs & 60 with early stopping \\
+Augmentation & flips, $90^\circ$ rotations, SAR noise \\
+Thresholds & 0.20 to 0.80, step 0.05 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Reinforcement Learning Protocol}
+The RL configuration is shown in Table~\ref{tab:rlconfig}. PPO is trained using validation selection. The final HPC run uses 100000 timesteps per PPO trial. Policy evaluation uses five environment seeds and 100 episodes per seed.
+
+\begin{table}[t]
+\centering
+\caption{RL environment and PPO configuration.}
+\label{tab:rlconfig}
+\begin{tabular}{ll}
+\toprule
+Component & Setting \\
+\midrule
+Environment & ActiveFloodEnv \\
+Tiles per episode & $K=12$ \\
+Budget & $B=20$ \\
+Storage budget & 12 \\
+Max steps & 80 \\
+Action space & $K\times5$ flattened discrete \\
+Reward weights & $\alpha=10$, $\beta=1$, $\gamma_c=0.2$ \\
+Invalid penalty & $\lambda=2$ \\
+PPO learning rates & $3\times10^{-4}$, $10^{-4}$ \\
+PPO discount & 0.95, 0.99 \\
+PPO rollout length & 256, 512 \\
+Batch size & 64 \\
+Training seeds & 0, 1, 2 \\
+Final episodes & 100 per seed, five seeds \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Evaluation Metrics}
+Segmentation is measured with valid-pixel-only IoU, F1, precision, recall, and accuracy. For true positives $TP$, false positives $FP$, and false negatives $FN$,
+\begin{equation}
+\mathrm{IoU} = \frac{TP}{TP+FP+FN+\eps},
+\label{eq:iou}
+\end{equation}
+\begin{equation}
+\mathrm{F1} = \frac{2TP}{2TP+FP+FN+\eps}.
+\label{eq:f1}
+\end{equation}
+Policy metrics include final mean flood IoU, final mean flood F1, cost-normalised utility, budget used, wasted optical acquisitions, invalid action rate, and numbers of SAR/optical/fusion actions. Cost-normalised utility is
+\begin{equation}
+U_{\mathrm{cost}} = \frac{Q_{\mathrm{final}}}{C_{\mathrm{total}}+\eps}.
+\label{eq:costutility}
+\end{equation}
+For policy evaluation, final map quality counts only downlinked tiles:
+\begin{equation}
+Q_{\mathrm{final}} =
+\frac{1}{K}\sum_{i=1}^{K} d_i q_i^{\mathrm{best}},
+\label{eq:finalquality}
+\end{equation}
+where $d_i=1$ only if tile $i$ was downlinked. Non-downlinked tiles therefore contribute zero to the episode average. This makes policy metrics stricter than standalone segmentation metrics because a high-quality map is not useful unless it is selected and downlinked within the resource budget.
+An optical acquisition is counted as wasted when the tile cloud-invalid fraction exceeds the threshold $\tau_{\mathrm{cloud}}=0.2$.
+
+\subsection{Implementation Details and Reproducibility}
+The implementation uses Python, PyTorch, Gymnasium, Stable-Baselines3, sb3-contrib, rasterio, and segmentation-models-pytorch. All splits are generated with fixed random seeds, the test set is held out from hyperparameter selection, and policy evaluation is averaged over multiple environment seeds. The protocol intentionally uses a small sampled subset of real data to reduce computational barriers while preserving the multimodal structure of the sensing problem.
+
+\section{Results}
+\subsection{Segmentation Performance}
+Table~\ref{tab:segresults} reports completed held-out segmentation results from the HPC run. Fusion and optical models provide stronger flood-map signals than SAR alone on this split. The purpose of these models is not to claim best flood-segmentation performance, but to provide realistic modality-specific perception and uncertainty signals for the closed-loop decision problem.
+
+\begin{table}[t]
+\centering
+\caption{Segmentation performance on the held-out test set. Values are mean $\pm$ standard deviation over chips.}
+\label{tab:segresults}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lcccc}
+\toprule
+Model & Input & IoU & F1 & Prec./Rec. \\
+\midrule
+SAR-U-Net & SAR & $0.190\pm0.261$ & $0.255\pm0.306$ & $0.336/0.334$ \\
+Optical-U-Net & Optical & $0.393\pm0.290$ & $0.498\pm0.332$ & $0.527/0.532$ \\
+Fusion-U-Net & SAR+Opt. & $0.397\pm0.287$ & $0.504\pm0.328$ & $0.517/0.536$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Policy Comparison Under Fixed Budget}
+Table~\ref{tab:policyresults} reports the final held-out policy comparison over 100 episodes for each of five environment seeds. The proposed PPO outperforms the random, fixed-modality, fusion-all, cloud-aware greedy, and uncertainty-greedy baselines in final F1, IoU, and cost-normalised IoU. The oracle upper bound remains highest, as expected, because it uses true cached quality. The PPO ablations without uncertainty, without cloud feature, and without fusion action are slightly stronger than the full proposed state/action setting on this small split, indicating that the additional features did not improve generalisation in the present simulator.
+
+\begin{table*}[t]
+\centering
+\caption{Final policy comparison on the held-out test environment. Values are mean $\pm$ standard deviation over policy-evaluation episodes and seeds.}
+\label{tab:policyresults}
+\scriptsize
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccccc@{}}
+\toprule
+Policy & Flood F1 $\uparrow$ & Flood IoU $\uparrow$ & Cost-norm. IoU $\uparrow$ & Budget used $\downarrow$ & Wasted optical $\downarrow$ & Invalid rate $\downarrow$ \\
+\midrule
+Random & $0.054\pm0.053$ & $0.043\pm0.043$ & $0.0021\pm0.0021$ & $20.00\pm0.00$ & $0.55\pm0.71$ & $0.327\pm0.117$ \\
+SAR-only & $0.067\pm0.071$ & $0.050\pm0.055$ & $0.0038\pm0.0039$ & $9.68\pm6.62$ & $0.00\pm0.00$ & $0.000\pm0.000$ \\
+Optical-only & $0.145\pm0.151$ & $0.114\pm0.121$ & $0.0131\pm0.0089$ & $6.21\pm5.32$ & $0.63\pm0.76$ & $0.000\pm0.000$ \\
+Fusion-all & $0.122\pm0.108$ & $0.096\pm0.087$ & $0.0063\pm0.0044$ & $11.15\pm6.67$ & $0.00\pm0.00$ & $0.000\pm0.000$ \\
+Cloud-aware greedy & $0.410\pm0.071$ & $0.326\pm0.064$ & $0.0163\pm0.0032$ & $19.95\pm0.21$ & $0.00\pm0.00$ & $0.022\pm0.128$ \\
+Uncertainty greedy & $0.268\pm0.095$ & $0.210\pm0.078$ & $0.0106\pm0.0039$ & $19.82\pm0.39$ & $1.81\pm1.04$ & $0.000\pm0.000$ \\
+PPO without uncertainty & $0.457\pm0.057$ & $0.360\pm0.054$ & $0.0181\pm0.0027$ & $19.91\pm0.28$ & $2.01\pm1.08$ & $0.000\pm0.000$ \\
+PPO without cloud & $0.457\pm0.057$ & $0.360\pm0.054$ & $0.0181\pm0.0027$ & $19.91\pm0.29$ & $2.00\pm1.09$ & $0.000\pm0.000$ \\
+PPO without fusion & $0.457\pm0.056$ & $0.360\pm0.053$ & $0.0181\pm0.0026$ & $19.91\pm0.29$ & $2.01\pm1.08$ & $0.000\pm0.000$ \\
+Proposed PPO & $0.446\pm0.053$ & $0.351\pm0.051$ & $0.0176\pm0.0025$ & $19.91\pm0.29$ & $2.06\pm1.08$ & $0.000\pm0.000$ \\
+Oracle upper bound & $0.498\pm0.073$ & $0.396\pm0.067$ & $0.0198\pm0.0033$ & $20.00\pm0.00$ & $1.11\pm0.84$ & $0.000\pm0.000$ \\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+To account for paired evaluation over identical environment seeds and episode indices, Table~\ref{tab:pairstats} reports bootstrap confidence intervals for the difference between the proposed PPO and selected baselines. Positive values mean that the proposed PPO is higher. The paired intervals support the improvement over random, fixed-modality, and greedy baselines, but they also confirm that the simpler PPO ablations and the oracle upper bound are higher than the full proposed configuration.
+
+\begin{table}[t]
+\centering
+\caption{Paired bootstrap differences between proposed PPO and selected policies. Values are mean difference with 95\% confidence interval over 500 paired test episodes.}
+\label{tab:pairstats}
+\scriptsize
+\setlength{\tabcolsep}{2pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcc}
+\toprule
+Compared policy & $\Delta$F1 & $\Delta$ cost-IoU \\
+\midrule
+Cloud-aware greedy & $+0.036$ [$0.032,0.041$] & $+0.00130$ [$0.00112,0.00149$] \\
+Uncertainty greedy & $+0.178$ [$0.170,0.186$] & $+0.00706$ [$0.00673,0.00739$] \\
+Random & $+0.392$ [$0.386,0.397$] & $+0.01550$ [$0.01524,0.01575$] \\
+PPO no uncertainty & $-0.011$ [$-0.014,-0.009$] & $-0.00045$ [$-0.00058,-0.00032$] \\
+Oracle upper bound & $-0.052$ [$-0.056,-0.048$] & $-0.00215$ [$-0.00232,-0.00197$] \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+
+The strong cloud-aware greedy result shows that cloud/no-data cues are informative. However, PPO policies improve over the greedy baselines by using the resource state and learned action preferences. The fact that the full proposed PPO is below the simpler PPO variants suggests over-parameterisation, feature redundancy, or reward-feature mismatch under the small-data protocol, and this is treated as an experimental finding rather than hidden.
+
+\subsection{Cost-Normalised Mapping Utility}
+Fig.~\ref{fig:policybar} and Fig.~\ref{fig:budgetcurve} show policy-level performance and mapping quality as budget is consumed. The proposed PPO reaches cost-normalised IoU of $0.0176$, compared with $0.0163$ for cloud-aware greedy, $0.0106$ for uncertainty greedy, $0.0131$ for optical-only, and $0.0021$ for random selection. The best non-oracle PPO ablation reaches $0.0181$. The fixed fusion-all policy has lower policy-level F1 than the standalone fusion segmentation model because it cannot downlink all selected episode tiles under the budget; by definition in (\ref{eq:finalquality}), non-downlinked tiles contribute zero to final policy quality.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{final_f1_by_policy.png}
+\caption{Policy comparison bar chart for final F1 on the held-out test environment.}
+\label{fig:policybar}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{quality_vs_budget.png}
+\caption{Mapping quality as a function of budget used, computed from held-out policy rollouts.}
+\label{fig:budgetcurve}
+\end{figure}
+
+\subsection{Cloud/No-Data Robustness}
+Fig.~\ref{fig:wasted} reports wasted optical acquisitions by policy. The cloud-aware greedy policy has zero wasted optical acquisitions by construction, but its F1 and IoU are lower than PPO. The proposed PPO attains higher mapping utility than greedy baselines but retains approximately $2.06$ wasted cloudy optical acquisitions per episode. This indicates that the present reward and policy do not yet fully internalise cloud-avoidance, even though they improve final mapping quality.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{wasted_optical_acquisitions.png}
+\caption{Wasted optical acquisitions under cloud/no-data conditions.}
+\label{fig:wasted}
+\end{figure}
+
+\subsection{Ablation Study}
+Table~\ref{tab:ablation} reports the PPO ablation results. The proposed full feature/action setting is slightly below the three ablated PPO variants. This means the uncertainty feature, cloud feature, and fusion action did not improve held-out policy utility in the present small-data simulator. The result does not invalidate the closed-loop formulation; rather, it identifies reward/state simplification and feature calibration as important next steps.
+
+\begin{table}[t]
+\centering
+\caption{Ablation study of PPO state and action components on the held-out test environment.}
+\label{tab:ablation}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lcccc}
+\toprule
+Variant & F1 & IoU & Cost-norm. & Budget \\
+\midrule
+No uncertainty & $0.457\pm0.057$ & $0.360\pm0.054$ & $0.0181$ & $19.91$ \\
+No cloud feature & $0.457\pm0.057$ & $0.360\pm0.054$ & $0.0181$ & $19.91$ \\
+No fusion action & $0.457\pm0.056$ & $0.360\pm0.053$ & $0.0181$ & $19.91$ \\
+Proposed PPO & $0.446\pm0.053$ & $0.351\pm0.051$ & $0.0176$ & $19.91$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Qualitative Examples}
+Fig.~\ref{fig:qualitative} shows representative qualitative maps from the final experiment artifacts. The examples illustrate how SAR, optical, and fusion models provide different flood-map cues for the same small-data test protocol.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{qualitative_examples.png}
+\caption{Qualitative flood-map examples showing modality-specific predictions from the final experiment artifacts.}
+\label{fig:qualitative}
+\end{figure*}
+
+\section{Discussion}
+The framework changes the evaluation focus from image acquisition to information acquisition. A segmentation model can be accurate, but an autonomous system must decide whether acquiring that modality is worth its cost under the current state. By making the reward depend on downstream map quality, \method{} connects remote-sensing perception with sequential sensing decisions.
+
+The SAR/optical trade-off is central to the experiment. SAR is valuable under cloud/no-data conditions, optical imagery is cost-effective when valid, and fusion can improve map quality but costs more. In the final results, PPO variants mainly exploit the low optical action cost and achieve higher F1 and IoU than fixed and greedy policies. However, cloud-aware greedy remains best for avoiding wasted optical actions. This indicates that map-quality reward alone is not sufficient to enforce strong cloud-avoidance behaviour unless the cloud penalty or state-feature calibration is tuned more carefully.
+
+The small-data design is also important. Many researchers cannot train very large flood models or run full-scale orbital simulators. A controlled, small, real-data benchmark allows reproducible work on autonomous sensing logic. The results should not be interpreted as a claim that the small-data segmentation models are operationally sufficient; they show whether a policy can use modality-specific signals in a constrained environment. The ablation results further show that extra state features do not automatically improve policy quality in small-data DRL. In this run, the full proposed PPO is below simpler PPO variants, which points to feature redundancy, simulator bias, or policy-training variance.
+
+The operational relevance is in the decision structure: which modality to acquire and which product to downlink. This approximates disaster-response decisions faced by future satellite/UAV systems. However, the present environment is not a complete satellite operations model. It does not include full orbital visibility, attitude dynamics, communication windows, detailed onboard power, compression, or hardware inference constraints.
+
+The main limitations are as follows. First, \method{} uses a simplified sensing-cost model instead of high-fidelity orbital mechanics. Second, the experiment uses a small subset of one dataset, so conclusions are controlled small-data conclusions. Third, cached segmentation quality is used to simulate map-quality reward; real deployment would require online value-of-information estimation. Fourth, the cloud/no-data feature is an offline simulator proxy derived from invalid-mask fraction, not an operational forecast available before tasking. Fifth, the work focuses on flood mapping and may need adaptation for wildfire, landslide, cyclone, or earthquake damage monitoring. Sixth, PPO is evaluated as a practical baseline, not as the only possible DRL method. Seventh, no real onboard deployment is claimed.
+
+Future work will add full orbital visibility and scheduling, multi-satellite or UAV coordination, foundation-model perception features, onboard compression and downlink decisions, cross-event generalisation, human-in-the-loop disaster priority feedback, and transfer to other hazards. A useful next step is to compare PPO with model-based planning and constrained RL methods under the same cache and split protocol.
+
+\section{Conclusion}
+This paper presented \method, a lightweight closed-loop framework for budgeted SAR/optical flood observation using a small real subset of \dataset. By formulating multimodal observation as a constrained decision problem, the proposed approach shifts flood monitoring from passive image interpretation toward autonomous sensing. The framework combines modality-specific segmentation, uncertainty estimation, and PPO-based sensor selection to decide whether SAR, optical, fused observation, skip, or downlink actions should be performed under limited resources. In the held-out test environment, the proposed PPO achieves F1 of $0.446$, IoU of $0.351$, and cost-normalised IoU of $0.0176$, improving over random, fixed-modality, fusion-all, cloud-aware greedy, and uncertainty-greedy baselines, while simpler PPO ablations and the non-deployable oracle upper bound remain higher. These results support \method{} as a reproducible basis for studying multimodal DRL in disaster-response EO and highlight the need for stronger uncertainty calibration, cloud-avoidance reward design, and higher-fidelity orbital constraints in future work.
+
+\section*{Code Availability}
+The complete experiment code, configurations, split files, final tables, figures, and manuscript source are available at: \url{https://github.com/Devchandrasen/activeeo-flood-lite}.
+
+\section*{Acknowledgment}
+The author acknowledges the \dataset{} dataset authors for releasing the hand-labelled flood mapping data used in this study. Institutional and HPC acknowledgments will be completed before submission.
+
+\appendices
+\section{Submission Checklist}
+Before submission, the following items must be verified:
+\begin{enumerate}
+    \item All numerical results are filled and consistent across text, tables, and figures.
+    \item No result is claimed without a table or figure.
+    \item Test set was not used for tuning.
+    \item All acronyms are defined at first use.
+    \item Equations use consistent notation.
+    \item All baselines are explained.
+    \item Oracle baseline is clearly marked as non-deployable.
+    \item Limitations are honest.
+    \item The manuscript uses IEEE double-column journal format.
+    \item The submission is selected as the appropriate special issue manuscript type.
+    \item The manuscript is not simultaneously under review elsewhere.
+    \item References are complete and formatted correctly.
+\end{enumerate}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
